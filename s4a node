@@ -1,0 +1,72 @@
+#!/bin/bash
+
+echo "=== S4A Anti-DPI Node 2025 Setup ==="
+
+# -------------------------------
+# 1. Enable BBR + fq
+# -------------------------------
+cat <<EOF >/etc/sysctl.d/99-s4a-anti-dpi.conf
+net.core.default_qdisc=fq
+net.ipv4.tcp_congestion_control=bbr
+
+net.ipv4.tcp_fastopen=3
+
+net.ipv4.tcp_keepalive_time=300
+net.ipv4.tcp_keepalive_intvl=30
+net.ipv4.tcp_keepalive_probes=5
+
+net.ipv4.tcp_fin_timeout=15
+net.ipv4.tcp_tw_reuse=1
+
+net.ipv4.ip_local_port_range=10000 65000
+
+net.core.somaxconn=4096
+net.core.netdev_max_backlog=16384
+net.netfilter.nf_conntrack_max=262144
+EOF
+
+sysctl --system
+
+echo "[+] BBR + fq + TCP stack optimized."
+
+# -------------------------------
+# 2. Install conntrack-clean
+# -------------------------------
+
+mkdir -p /opt/s4a
+cat <<EOF >/opt/s4a/conntrack-clean.sh
+#!/bin/bash
+
+states="TIME_WAIT|CLOSE_WAIT|FIN_WAIT1|FIN_WAIT2"
+
+for s in \$states; do
+    conntrack -D -p tcp --state \$s 2>/dev/null
+done
+EOF
+
+chmod +x /opt/s4a/conntrack-clean.sh
+
+cat <<EOF >/etc/systemd/system/conntrack-clean.service
+[Unit]
+Description=S4A Conntrack Cleaner (safe)
+
+[Service]
+ExecStart=/opt/s4a/conntrack-clean.sh
+EOF
+
+cat <<EOF >/etc/systemd/system/conntrack-clean.timer
+[Unit]
+Description=Run S4A conntrack cleaner periodically
+
+[Timer]
+OnCalendar=*:0/30
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now conntrack-clean.timer
+
+echo "=== S4A Node setup complete. ==="
