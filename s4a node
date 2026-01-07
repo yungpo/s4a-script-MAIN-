@@ -1,65 +1,96 @@
 #!/bin/bash
+set -e
 
-echo "=== S4A Anti-DPI Node 2025 Setup ==="
+echo "=== S4A Anti-DPI Node 2025 Setup (ETHALON) ==="
 
 # -------------------------------
-# 1. Enable BBR + fq
+# 0. Requirements
 # -------------------------------
-cat <<EOF >/etc/sysctl.d/99-s4a-anti-dpi.conf
-net.core.default_qdisc=fq
-net.ipv4.tcp_congestion_control=bbr
+apt-get update -y
+apt-get install -y conntrack
 
-net.ipv4.tcp_fastopen=3
-
-net.ipv4.tcp_keepalive_time=300
-net.ipv4.tcp_keepalive_intvl=30
-net.ipv4.tcp_keepalive_probes=5
-
-net.ipv4.tcp_fin_timeout=15
-net.ipv4.tcp_tw_reuse=1
-
-net.ipv4.ip_local_port_range=10000 65000
-
-net.core.somaxconn=4096
-net.core.netdev_max_backlog=16384
-net.netfilter.nf_conntrack_max=262144
+# -------------------------------
+# 1) Sysctl: Keepalive (separate file, like on your nodes)
+# -------------------------------
+cat >/etc/sysctl.d/99-s4a-keepalive.conf <<'EOF'
+# S4A Keepalive (ethalon)
+net.ipv4.tcp_keepalive_time = 60
+net.ipv4.tcp_keepalive_intvl = 30
+net.ipv4.tcp_keepalive_probes = 5
 EOF
 
+# -------------------------------
+# 2) Sysctl: TCP/Queue/Conntrack (ethalon)
+# -------------------------------
+cat >/etc/sysctl.d/99-s4a.conf <<'EOF'
+# S4A NET – TCP tuning (ethalon)
+
+# Queue + CC
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+
+# Faster reconnects
+net.ipv4.tcp_fastopen = 3
+net.ipv4.tcp_window_scaling = 1
+
+# Bad networks (mobile) friendliness
+net.ipv4.tcp_mtu_probing = 1
+
+# Reduce dead tails
+net.ipv4.tcp_fin_timeout = 15
+net.ipv4.tcp_tw_reuse = 1
+
+# Ports
+net.ipv4.ip_local_port_range = 10000 65000
+
+# Backlogs / limits
+net.core.somaxconn = 8192
+net.ipv4.tcp_max_syn_backlog = 4096
+net.core.netdev_max_backlog = 16384
+
+# Conntrack
+net.netfilter.nf_conntrack_max = 262144
+EOF
+
+# Apply sysctl
 sysctl --system
 
-echo "[+] BBR + fq + TCP stack optimized."
+echo "[+] Sysctl applied: BBR+fq + keepalive 60/30/5 + conntrack/backlogs."
 
 # -------------------------------
-# 2. Install conntrack-clean
+# 3) Conntrack-clean (safe)
 # -------------------------------
-
 mkdir -p /opt/s4a
-cat <<EOF >/opt/s4a/conntrack-clean.sh
+
+cat >/opt/s4a/conntrack-clean.sh <<'EOF'
 #!/bin/bash
+set -e
 
-states="TIME_WAIT|CLOSE_WAIT|FIN_WAIT1|FIN_WAIT2"
+# Only dead TCP states (safe)
+states=("TIME_WAIT" "CLOSE_WAIT" "FIN_WAIT" "FIN_WAIT1" "FIN_WAIT2")
 
-for s in \$states; do
-    conntrack -D -p tcp --state \$s 2>/dev/null
+for s in "${states[@]}"; do
+  conntrack -D -p tcp --state "$s" 2>/dev/null || true
 done
 EOF
 
 chmod +x /opt/s4a/conntrack-clean.sh
 
-cat <<EOF >/etc/systemd/system/conntrack-clean.service
+cat >/etc/systemd/system/conntrack-clean.service <<'EOF'
 [Unit]
 Description=S4A Conntrack Cleaner (safe)
 
 [Service]
+Type=oneshot
 ExecStart=/opt/s4a/conntrack-clean.sh
 EOF
 
-cat <<EOF >/etc/systemd/system/conntrack-clean.timer
+cat >/etc/systemd/system/conntrack-clean.timer <<'EOF'
 [Unit]
 Description=Run S4A conntrack cleaner periodically
 
 [Timer]
-OnCalendar=*:0/30
+OnCalendar=hourly
 Persistent=true
 
 [Install]
@@ -69,4 +100,4 @@ EOF
 systemctl daemon-reload
 systemctl enable --now conntrack-clean.timer
 
-echo "=== S4A Node setup complete. ==="
+echo "=== S4A Node setup complete (ETHALON). ==="
